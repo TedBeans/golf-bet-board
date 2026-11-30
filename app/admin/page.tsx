@@ -2447,7 +2447,7 @@ export default function AdminPage() {
               <div className="subline" style={{ marginBottom: 10, textTransform: "none", letterSpacing: 0 }}>
                 {tm?.upcoming === undefined
                   ? (tm?.startDate
-                      ? "Automatic: turns on 6 days before the start date and off after the end date."
+                      ? "Automatic: on during the Monday-Sunday week the tournament is played."
                       : "Automatic needs a start date below - set one, or tick this manually.")
                   : `Manually ${tm.upcoming ? "forced on (until the end date passes)" : "forced off"}. `}
                 {tm?.upcoming !== undefined && (
