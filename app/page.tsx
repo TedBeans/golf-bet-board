@@ -19,6 +19,8 @@ import CourseFactsPanel from "./CourseFactsPanel";
 import FieldCourseStatsTable from "./FieldCourseStatsTable";
 import LiveLeaderboardTable from "./LiveLeaderboardTable";
 import { fetchFresh } from "../lib/fetchFresh";
+import { isShownUpcoming } from "../lib/upcoming";
+import { nowInCentral } from "../lib/centralTime";
 
 
 const SYNC_INTERVAL_MS = 60000;
@@ -643,7 +645,8 @@ export default function Page() {
               {bets.length === 0 ? "No bets loaded. Upcoming events:" : "No official round bets loaded yet. Upcoming events:"}
             </div>
             {Object.entries(mapping.tournaments)
-              .filter(([, tm]) => tm.upcoming)
+              .filter(([, tm]) => isShownUpcoming(tm, nowInCentral().dateStr))
+              .sort(([, a], [, b]) => (a.startDate || "9999").localeCompare(b.startDate || "9999"))
               .map(([name, tm]) => {
                 // Same signal used for the other rendering path (the one that
                 // takes over once this tournament has live bets of its own) -

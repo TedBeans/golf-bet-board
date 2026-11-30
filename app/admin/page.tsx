@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import Link from "next/link";
 import { Bet } from "../../lib/seed";
 import { Mapping, EMPTY_MAPPING, resolveRoundPar } from "../../lib/mapping";
@@ -9,6 +9,7 @@ import { parsePersonalText, ParsePersonalResult } from "../../lib/parsePersonal"
 import { sortByPersonalOrder } from "../../lib/personalOrder";
 import { defaultUnitsToWinOne } from "../../lib/units";
 import { nowInCentral } from "../../lib/centralTime";
+import { isShownUpcoming, groupTournamentsByMonth } from "../../lib/upcoming";
 import { Parlay, ParlayLegRef } from "../../lib/parlay";
 import { Settings, DEFAULT_SETTINGS } from "../../lib/settings";
 import GolfFlagIcon from "../GolfFlagIcon";
@@ -201,6 +202,19 @@ export default function AdminPage() {
   }
 
   const tournaments = Array.from(new Set([...Object.keys(mapping.tournaments), ...bets.map((b) => b.t)]));
+  // Tournaments tab list: current/future events soonest-first, then past ones
+  // most-recent-first, each split under month headers.
+  const tournamentRows: { name: string; header?: string }[] = (() => {
+    const g = groupTournamentsByMonth(tournaments, mapping.tournaments, nowInCentral().dateStr);
+    const rows: { name: string; header?: string }[] = [];
+    const push = (section: string, groups: { label: string; names: string[] }[]) =>
+      groups.forEach((gr, gi) => gr.names.forEach((name, ni) =>
+        rows.push({ name, header: ni === 0 ? (gi === 0 ? `${section} - ${gr.label}` : gr.label) : undefined })));
+    push("Upcoming", g.upcoming);
+    push("Past", g.past);
+    g.undated.forEach((name, i) => rows.push({ name, header: i === 0 ? "No start date set" : undefined }));
+    return rows;
+  })();
 
   function addTournament() {
     const name = newTournName.trim();
@@ -2005,7 +2019,7 @@ export default function AdminPage() {
       </div>
 
       <div className="desktop-grid">
-      {tournaments.map((tourn) => {
+      {tournamentRows.map(({ name: tourn, header }) => {
         const tm = mapping.tournaments[tourn];
         const isSuspended = !!tm?.suspendedType && tm.suspendedType !== "none";
         function updateTourn(patch: Partial<{
@@ -2033,7 +2047,14 @@ export default function AdminPage() {
           });
         }
         return (
-          <div key={tourn} className="card" style={{ marginBottom: 14 }}>
+          <Fragment key={tourn}>
+          {header && (
+            <div style={{ gridColumn: "1 / -1", margin: "10px 0 2px", paddingBottom: 4, borderBottom: "1px solid var(--line)",
+              fontFamily: "'Oswald',sans-serif", fontSize: 14, letterSpacing: 1.5, textTransform: "uppercase", color: "var(--gold)" }}>
+              {header}
+            </div>
+          )}
+          <div className="card" style={{ marginBottom: 14 }}>
             <div
               style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
               onClick={toggleExpanded}
@@ -2041,7 +2062,7 @@ export default function AdminPage() {
               <div style={{ minWidth: 0 }}>
                 <div className="player">{tourn}</div>
                 <div className="subline" style={{ margin: 0 }}>
-                  {[tm?.pgaId || "no PGA ID set", isSuspended ? "suspended" : null, tm?.upcoming ? "shown as upcoming" : null].filter(Boolean).join(" · ")}
+                  {[tm?.pgaId || "no PGA ID set", isSuspended ? "suspended" : null, isShownUpcoming(tm, nowInCentral().dateStr) ? "shown as upcoming" : null].filter(Boolean).join(" · ")}
                   {" "}{isExpanded ? "▾" : "▸"}
                 </div>
               </div>
@@ -2415,10 +2436,27 @@ export default function AdminPage() {
 
             <div style={{ borderTop: "1px solid var(--line)", marginTop: 14, paddingTop: 14 }}>
               <div className="subline" style={{ marginBottom: 8 }}>For the "upcoming this week" widget on the live board</div>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, marginBottom: 10, cursor: "pointer" }}>
-                <input type="checkbox" checked={!!tm?.upcoming} onChange={(e) => updateTourn({ upcoming: e.target.checked })} />
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, marginBottom: 4, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={isShownUpcoming(tm, nowInCentral().dateStr)}
+                  onChange={(e) => updateTourn({ upcoming: e.target.checked })}
+                />
                 Show on live board as upcoming this week
               </label>
+              <div className="subline" style={{ marginBottom: 10, textTransform: "none", letterSpacing: 0 }}>
+                {tm?.upcoming === undefined
+                  ? (tm?.startDate
+                      ? "Automatic: turns on 6 days before the start date and off after the end date."
+                      : "Automatic needs a start date below - set one, or tick this manually.")
+                  : `Manually ${tm.upcoming ? "forced on (until the end date passes)" : "forced off"}. `}
+                {tm?.upcoming !== undefined && (
+                  <button type="button" className="recap-btn" style={{ fontSize: 9, padding: "3px 8px", marginLeft: 6 }}
+                    onClick={() => updateTourn({ upcoming: undefined })}>
+                    Back to automatic
+                  </button>
+                )}
+              </div>
               <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
                 <label style={{ flex: 1, fontSize: 12 }}>
                   Venue
@@ -2569,6 +2607,7 @@ export default function AdminPage() {
             </>
             )}
           </div>
+          </Fragment>
         );
       })}
       </div>
