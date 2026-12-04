@@ -44,6 +44,15 @@ import { NextRequest, NextResponse } from "next/server";
 //                                              query (or &query=... to send your own)
 //                                              and reports what the server says
 //
+// - /api/debug-live-sources?gqlflow=1[&event=<golfchannel event uuid>]
+//                                           -> replays, step by step, the same GraphQL
+//                                              calls golfchannel.com's own leaderboard
+//                                              widget makes (query text copied verbatim
+//                                              from their published JS): LastUpdated ->
+//                                              Leaderboard. Tries a few request
+//                                              formats and reports which one the server
+//                                              accepts.
+//
 // Nothing here is parsed into app data; it only reports what came back. Delete
 // once a real integration exists.
 export const dynamic = "force-dynamic";
@@ -176,6 +185,110 @@ function findCompetitor(json: any, eventRe: RegExp, playerRe: RegExp | null) {
   return { ev, comp };
 }
 
+// ---- Golf Channel scoring GraphQL (query text copied verbatim from their JS bundle) ----
+const GC_ENDPOINT = "https://www.golfchannel.com/graphql/golfchannel/scoring/v1";
+const GC_DEFAULT_EVENT = "000001a2-0e7d-dd63-a9ff-affda0260000"; // Capital.com Australian Open, from the page's data-event-id
+
+const GQL_LAST_UPDATED = `query LastUpdated($id: ID) { LastUpdated(id: $id) { __typename id timestamp label type } }`;
+const GQL_LEADERBOARD = `query Leaderboard($id: ID, $timestamp: Long) { Leaderboard(id: $id, timestamp: $timestamp) { __typename id currentRound lastUpdated refreshInterval rows { ...rows } timestamp } }
+fragment rows on Rows { __typename ... on LeaderboardRow { ...leaderboardRow } ... on CutlineModule { ...cutlineModule } }
+fragment leaderboardRow on LeaderboardRow { id currentRound golferId overallPar overallParEvenPar overallParUnderPar overallParInt position positionInt round1PlayerRoundScore { ...playerRoundScore } round1PlayerRoundTeeTime { ...playerRoundTeeTime } round2PlayerRoundScore { ...playerRoundScore } round2PlayerRoundTeeTime { ...playerRoundTeeTime } round3PlayerRoundScore { ...playerRoundScore } round3PlayerRoundTeeTime { ...playerRoundTeeTime } round4PlayerRoundScore { ...playerRoundScore } round4PlayerRoundTeeTime { ...playerRoundTeeTime } status totalStrokes winner sortOrder thruSort overallParSort totalStrokesSort currentRoundSort movementSort playerNameSort r1TotalStrokesSort r2TotalStrokesSort r3TotalStrokesSort r4TotalStrokesSort }
+fragment playerRoundScore on PlayerRoundScore { __typename id completed golferId roundIn roundOut roundScore roundScoreEvenPar roundScoreUnderPar roundTotal roundTotalEvenPar roundTotalUnderPar thru thruHoleNumber }
+fragment playerRoundTeeTime on PlayerRoundTeeTime { __typename id courseId golferId groupNumber hole10Start teeTimeLocal teeTimeIso }
+fragment cutlineModule on CutlineModule { __typename id cutline { cutPosition cutScore final text } }`;
+
+const GC_HEADERS: Record<string, string> = {
+  "User-Agent": BROWSER_HEADERS["User-Agent"],
+  "Accept-Language": "en-US,en;q=0.9",
+  Origin: "https://www.golfchannel.com",
+  Referer: "https://www.golfchannel.com/dp-world-tour/2027/capital-com-australian-open",
+};
+
+type GcVariant = { name: string; run: (op: string, doc: string, vars: any) => Promise<{ status: number; text: string }> };
+
+async function gcPost(body: any, accept: string, contentType = "application/json") {
+  const res = await fetch(GC_ENDPOINT, {
+    method: "POST",
+    headers: { ...GC_HEADERS, "Content-Type": contentType, Accept: accept },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal: AbortSignal.timeout(15000),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+const GC_VARIANTS: GcVariant[] = [
+  { name: "POST {operationName,variables,query}", run: (op, doc, vars) => gcPost({ operationName: op, variables: vars, query: doc }, "*/*") },
+  { name: "POST [ {operationName,variables,query} ] (batched)", run: (op, doc, vars) => gcPost([{ operationName: op, variables: vars, query: doc }], "*/*") },
+  {
+    name: "GET ?operationName&variables&query",
+    run: async (op, doc, vars) => {
+      const qs = new URLSearchParams({ operationName: op, variables: JSON.stringify(vars), query: doc });
+      const res = await fetch(`${GC_ENDPOINT}?${qs.toString()}`, { headers: { ...GC_HEADERS, Accept: "*/*" }, cache: "no-store", signal: AbortSignal.timeout(15000) });
+      return { status: res.status, text: await res.text() };
+    },
+  },
+  { name: "POST {query,variables} Accept json", run: (op, doc, vars) => gcPost({ query: doc, variables: vars }, "application/json") },
+];
+
+function gcParse(text: string): any {
+  try {
+    const j = JSON.parse(text);
+    return Array.isArray(j) ? j[0] : j;
+  } catch {
+    return null;
+  }
+}
+
+async function gqlFlow(eventId: string) {
+  const out: any = { eventId, transport: [] as any[] };
+  const lastUpdatedId = `event-${eventId}-leaderboard`;
+  let working: GcVariant | null = null;
+  let lastUpdated: any = null;
+
+  for (const v of GC_VARIANTS) {
+    try {
+      const r = await v.run("LastUpdated", GQL_LAST_UPDATED, { id: lastUpdatedId });
+      const j = gcParse(r.text);
+      out.transport.push({ variant: v.name, status: r.status, body: r.text.slice(0, 300) });
+      if (!working && j?.data?.LastUpdated) {
+        working = v;
+        lastUpdated = j.data.LastUpdated;
+      }
+    } catch (e: any) {
+      out.transport.push({ variant: v.name, error: String(e?.message || e) });
+    }
+  }
+
+  if (!working) {
+    out.result = "No request format returned LastUpdated data - see transport[] for what the server said to each.";
+    return out;
+  }
+  out.workingVariant = working.name;
+  out.lastUpdated = lastUpdated;
+
+  const ts = lastUpdated.timestamp;
+  const tsVar = typeof ts === "string" && /^\d+$/.test(ts) ? Number(ts) : ts;
+  try {
+    const r = await working.run("Leaderboard", GQL_LEADERBOARD, { id: lastUpdatedId, timestamp: tsVar });
+    const j = gcParse(r.text);
+    const lb = j?.data?.Leaderboard;
+    out.leaderboard = {
+      status: r.status,
+      errors: j?.errors ?? null,
+      currentRound: lb?.currentRound ?? null,
+      lastUpdated: lb?.lastUpdated ?? null,
+      refreshInterval: lb?.refreshInterval ?? null,
+      rowCount: lb?.rows?.length ?? 0,
+      rowTypes: Array.from(new Set((lb?.rows || []).map((x: any) => x?.__typename))),
+      firstRowsRaw: lb ? trim((lb.rows || []).slice(0, 4), 5000) : r.text.slice(0, 500),
+    };
+  } catch (e: any) {
+    out.leaderboard = { error: String(e?.message || e) };
+  }
+  return out;
+}
+
 async function dump(eventQuery: string, playerQuery: string | null) {
   const eventRe = new RegExp(eventQuery, "i");
   const playerRe = playerQuery ? new RegExp(playerQuery, "i") : null;
@@ -219,6 +332,10 @@ export async function GET(req: NextRequest) {
       return null;
     }
   };
+
+  if (req.nextUrl.searchParams.get("gqlflow")) {
+    return NextResponse.json(await gqlFlow(req.nextUrl.searchParams.get("event") || GC_DEFAULT_EVENT), { headers: noStoreHeaders });
+  }
 
   const ctx = req.nextUrl.searchParams.get("ctx");
   if (ctx) {
