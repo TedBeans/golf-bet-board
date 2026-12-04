@@ -34,8 +34,9 @@ import { NextRequest, NextResponse } from "next/server";
 //                                              gets its live scores from
 //
 // - /api/debug-live-sources?ctx=https://...&q=regex
-//                                           -> up to 12 snippets (+-250 chars) of
-//                                              that page around matches of q
+//                                           -> up to n (default 12, max 30) snippets of
+//                                              +-w chars (default 250, max 3000) of that
+//                                              page/script around matches of q
 // - /api/debug-live-sources?raw=https://...&max=6000
 //                                           -> first max chars of that URL's body
 // - /api/debug-live-sources?gql=https://www.golfchannel.com/graphql/golfchannel/scoring/v1
@@ -64,6 +65,7 @@ const ALLOWED_HOSTS = new Set([
   "sports.core.api.espn.com",
   "www.espn.com",
   "www.golfchannel.com",
+  "assets.golfchannel.com",
   "www.golfaustralia.com.au",
   "golf.org.au",
   "pga.org.au",
@@ -225,11 +227,13 @@ export async function GET(req: NextRequest) {
       const re = new RegExp(req.nextUrl.searchParams.get("q") || "graphql|bsp-leaderboard", "gi");
       const res = await fetch(ctx, { headers: BROWSER_HEADERS, cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(15000) });
       const html = await res.text();
+      const w = Math.min(Number(req.nextUrl.searchParams.get("w")) || 250, 3000);
+      const maxHits = Math.min(Number(req.nextUrl.searchParams.get("n")) || 12, 30);
       const snippets: string[] = [];
       for (const m of html.matchAll(re)) {
         const i = m.index ?? 0;
-        snippets.push(html.slice(Math.max(0, i - 250), i + 250).replace(/\s+/g, " "));
-        if (snippets.length >= 12) break;
+        snippets.push(html.slice(Math.max(0, i - w), i + w).replace(/\s+/g, " "));
+        if (snippets.length >= maxHits) break;
       }
       return NextResponse.json({ url: ctx, status: res.status, bytes: html.length, matches: snippets.length, snippets }, { headers: noStoreHeaders });
     } catch (e: any) {
