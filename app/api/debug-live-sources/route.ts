@@ -53,6 +53,16 @@ import { NextRequest, NextResponse } from "next/server";
 //                                              formats and reports which one the server
 //                                              accepts.
 //
+// - /api/debug-live-sources?gqlflow2=1[&event=<uuid>]
+//                                           -> same Golf Channel calls over the request
+//                                              format that worked (GET), then for 3
+//                                              sample players (leader, one mid-round, one
+//                                              not started): Player (name), Scorecard
+//                                              (hole-by-hole strokes) for the current and
+//                                              previous round, each with and without the
+//                                              LastUpdated timestamp; plus EventTees
+//                                              (par per hole)
+//
 // Nothing here is parsed into app data; it only reports what came back. Delete
 // once a real integration exists.
 export const dynamic = "force-dynamic";
@@ -289,6 +299,77 @@ async function gqlFlow(eventId: string) {
   return out;
 }
 
+const GQL_PLAYER = `query Player($id: ID, $timestamp: Long) { Player(id: $id, timestamp: $timestamp) { id amateur displayName firstInitial firstName lastName lastUpdated refreshInterval } }`;
+const GQL_HOLES = Array.from({ length: 18 }, (_, i) => `hole${i + 1} { ...scorecardHole }`).join(" ");
+const GQL_SCORECARD = `query Scorecard($id: ID, $timestamp: Long) { Scorecard(id: $id, timestamp: $timestamp) { id lastUpdated refreshInterval timestamp ${GQL_HOLES} } }
+fragment scorecardHole on ScorecardHole { strokes }`;
+const GQL_TEE_HOLES = Array.from({ length: 18 }, (_, i) => `hole${i + 1} { par yardage }`).join(" ");
+const GQL_EVENT_TEES = `query EventTees($id: ID, $timestamp: Long) { EventTees(id: $id, timestamp: $timestamp) { __typename id round1Tees { ...roundTees } round2Tees { ...roundTees } round3Tees { ...roundTees } round4Tees { ...roundTees } round5Tees { ...roundTees } timestamp } }
+fragment roundTees on RoundTees { courseColor courseId courseName roundNumber ${GQL_TEE_HOLES} }`;
+
+async function gcGet(op: string, doc: string, vars: any): Promise<any> {
+  try {
+    const qs = new URLSearchParams({ operationName: op, variables: JSON.stringify(vars), query: doc });
+    const res = await fetch(`${GC_ENDPOINT}?${qs.toString()}`, { headers: { ...GC_HEADERS, Accept: "*/*" }, cache: "no-store", signal: AbortSignal.timeout(15000) });
+    const text = await res.text();
+    const j = gcParse(text);
+    return j ?? { parseError: text.slice(0, 300), status: res.status };
+  } catch (e: any) {
+    return { fetchError: String(e?.message || e) };
+  }
+}
+
+// LastUpdated -> query, and the same query with no timestamp, to see whether the timestamp is required.
+async function gcWithAndWithoutTs(op: string, doc: string, id: string) {
+  const lu = await gcGet("LastUpdated", GQL_LAST_UPDATED, { id });
+  const ts = lu?.data?.LastUpdated?.timestamp ?? null;
+  const [withTs, noTs] = await Promise.all([
+    ts != null ? gcGet(op, doc, { id, timestamp: ts }) : Promise.resolve({ skipped: "LastUpdated returned no timestamp", lastUpdatedRaw: lu }),
+    gcGet(op, doc, { id }),
+  ]);
+  return { id, lastUpdated: lu?.data?.LastUpdated ?? lu, withTs, noTs };
+}
+
+async function gqlFlow2(eventId: string) {
+  const out: any = { eventId };
+  const lbId = `event-${eventId}-leaderboard`;
+  const lu = await gcGet("LastUpdated", GQL_LAST_UPDATED, { id: lbId });
+  const ts = lu?.data?.LastUpdated?.timestamp;
+  const lb = await gcGet("Leaderboard", GQL_LEADERBOARD, { id: lbId, timestamp: ts });
+  const board = lb?.data?.Leaderboard;
+  if (!board) return { ...out, error: "Leaderboard call failed", raw: trim(lb, 1500) };
+  const rows: any[] = (board.rows || []).filter((r: any) => r?.__typename === "LeaderboardRow");
+  const cur: number = board.currentRound || 1;
+  out.currentRound = cur;
+  out.rowCount = rows.length;
+  const key = `round${cur}PlayerRoundScore`;
+  const mid = rows.find((r) => r[key] && r[key].thru && r[key].thru !== "F" && !r[key].completed);
+  const notStarted = rows.find((r) => !r[key] || r[key].thru == null);
+  const picks = Array.from(new Set([rows[0], mid, notStarted].filter(Boolean)));
+
+  out.players = await Promise.all(
+    picks.map(async (r: any) => {
+      const g = r.golferId;
+      const rounds = cur > 1 ? [cur, cur - 1] : [cur];
+      const [player, ...cards] = await Promise.all([
+        gcWithAndWithoutTs("Player", GQL_PLAYER, g),
+        ...rounds.map((n) => gcWithAndWithoutTs("Scorecard", GQL_SCORECARD, `event-${eventId}-player-${g}-round-${n}-scorecard`)),
+      ]);
+      return {
+        golferId: g,
+        position: r.position,
+        overallPar: r.overallPar,
+        thisRound: { thru: r[key]?.thru ?? null, completed: r[key]?.completed ?? null, roundScore: r[key]?.roundScore ?? null },
+        player: trim(player, 1800),
+        scorecards: cards.map((c, i) => ({ round: rounds[i], raw: trim(c, 2600) })),
+      };
+    }),
+  );
+
+  out.eventTees = trim(await gcWithAndWithoutTs("EventTees", GQL_EVENT_TEES, `event-${eventId}-event-tees`), 4500);
+  return out;
+}
+
 async function dump(eventQuery: string, playerQuery: string | null) {
   const eventRe = new RegExp(eventQuery, "i");
   const playerRe = playerQuery ? new RegExp(playerQuery, "i") : null;
@@ -332,6 +413,10 @@ export async function GET(req: NextRequest) {
       return null;
     }
   };
+
+  if (req.nextUrl.searchParams.get("gqlflow2")) {
+    return NextResponse.json(await gqlFlow2(req.nextUrl.searchParams.get("event") || GC_DEFAULT_EVENT), { headers: noStoreHeaders });
+  }
 
   if (req.nextUrl.searchParams.get("gqlflow")) {
     return NextResponse.json(await gqlFlow(req.nextUrl.searchParams.get("event") || GC_DEFAULT_EVENT), { headers: noStoreHeaders });
