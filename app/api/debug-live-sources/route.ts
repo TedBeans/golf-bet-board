@@ -25,6 +25,14 @@ import { NextRequest, NextResponse } from "next/server";
 //                                              to see whether hole-by-hole scores
 //                                              and "thru" are available
 //
+// - /api/debug-live-sources?scan=https://www.golfaustralia.com.au/leaderboard
+//                                           -> fetches that page (allowed hosts
+//                                              only) and lists every script/iframe
+//                                              URL plus any URL-looking string that
+//                                              mentions leaderboard/scoring/live/
+//                                              api/json/feed - i.e. where the page
+//                                              gets its live scores from
+//
 // Nothing here is parsed into app data; it only reports what came back. Delete
 // once a real integration exists.
 export const dynamic = "force-dynamic";
@@ -190,6 +198,37 @@ export async function GET(req: NextRequest) {
   const noStoreHeaders = { "Cache-Control": "no-store, no-cache, must-revalidate" };
   const eventQuery = req.nextUrl.searchParams.get("event");
   const extra = req.nextUrl.searchParams.get("url");
+
+  const scan = req.nextUrl.searchParams.get("scan");
+  if (scan) {
+    let parsed: URL;
+    try {
+      parsed = new URL(scan);
+    } catch {
+      return NextResponse.json({ error: "Invalid scan url" }, { status: 400, headers: noStoreHeaders });
+    }
+    if (parsed.protocol !== "https:" || !ALLOWED_HOSTS.has(parsed.hostname)) {
+      return NextResponse.json({ error: `Host not allowed: ${parsed.hostname}`, allowed: Array.from(ALLOWED_HOSTS) }, { status: 400, headers: noStoreHeaders });
+    }
+    try {
+      const res = await fetch(scan, { headers: BROWSER_HEADERS, cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(15000) });
+      const html = await res.text();
+      const attr = (re: RegExp) => Array.from(new Set(Array.from(html.matchAll(re)).map((m) => m[1]))).slice(0, 60);
+      const interesting = Array.from(
+        new Set(
+          (html.match(/(?:https?:)?\/\/[^\s"'<>\\)]+|\/[A-Za-z0-9_\-\/\.]*(?:api|json|feed|leaderboard|scoring|live)[A-Za-z0-9_\-\/\.\?=&]*/gi) || []).filter((u) =>
+            /leaderboard|scor|live|api|json|feed|sportradar|srarena|golfstat|tournament|event/i.test(u),
+          ),
+        ),
+      ).slice(0, 120);
+      return NextResponse.json(
+        { url: scan, status: res.status, bytes: html.length, scripts: attr(/<script[^>]+src=["']([^"']+)["']/gi), iframes: attr(/<iframe[^>]+src=["']([^"']+)["']/gi), interestingUrls: interesting },
+        { headers: noStoreHeaders },
+      );
+    } catch (e: any) {
+      return NextResponse.json({ url: scan, error: String(e?.message || e) }, { status: 502, headers: noStoreHeaders });
+    }
+  }
 
   if (req.nextUrl.searchParams.get("dump")) {
     return NextResponse.json(await dump(eventQuery || "australian", req.nextUrl.searchParams.get("player")), { headers: noStoreHeaders });
