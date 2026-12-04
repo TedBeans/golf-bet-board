@@ -523,11 +523,11 @@ async function compareSources(idOrUrl: string, sampleN: number, all: boolean) {
 // Reads Golf Channel's DP World Tour schedule page, then each event page, and lists every
 // data-event-id on each page WITH CONTEXT (position, repeat count, surrounding markup, and
 // what the Leaderboard returns for it) so the page's OWN id can be told apart from ticker ids.
-async function scanSchedule(schedule: string, year: string, from: number, n: number) {
+async function scanSchedule(schedule: string, year: string, from: number, n: number, explicitSlugs: string[] = []) {
   const hdr = { ...BROWSER_HEADERS };
-  const res = await fetch(schedule, { headers: hdr, cache: "no-store", signal: AbortSignal.timeout(15000) });
-  const html = await res.text();
-  const slugs = Array.from(new Set(Array.from(html.matchAll(new RegExp(`/dp-world-tour/(\\d{4})/([a-z0-9-]+)`, "gi"))).map((m) => `${m[1]}/${m[2]}`)))
+  const res = explicitSlugs.length ? null : await fetch(schedule, { headers: hdr, cache: "no-store", signal: AbortSignal.timeout(15000) });
+  const html = res ? await res.text() : "";
+  const slugs = explicitSlugs.length ? explicitSlugs.map((x) => (x.includes("/") ? x : `${year}/${x}`)) : Array.from(new Set(Array.from(html.matchAll(new RegExp(`/dp-world-tour/(\\d{4})/([a-z0-9-]+)`, "gi"))).map((m) => `${m[1]}/${m[2]}`)))
     .filter((x) => x.startsWith(year + "/") || year === "all");
   const slice = slugs.slice(from, from + n);
   const events: any[] = new Array(slice.length);
@@ -542,7 +542,7 @@ async function scanSchedule(schedule: string, year: string, from: number, n: num
         const title = (h.match(/<title>([^<]*)<\/title>/i)?.[1] ?? "").trim();
         const dates = (h.match(/([A-Z][a-z]+ \d{1,2} \u2013 \d{1,2}, \d{4}[^<]{0,80})/)?.[1] ?? "").trim();
         const ids: Record<string, { count: number; firstPct: number; ctx: string }> = {};
-        for (const m of h.matchAll(/data-event-id="([0-9a-f-]{36})"/gi)) {
+        for (const m of h.matchAll(/(?<!\[)data-event-id="([0-9a-f-]{36})"/gi)) {
           const id = m[1];
           if (!ids[id]) {
             const at = m.index ?? 0;
@@ -569,7 +569,7 @@ async function scanSchedule(schedule: string, year: string, from: number, n: num
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
-  return { schedulePageStatus: res.status, totalSlugsFound: slugs.length, from, returned: slice.length, allSlugs: slugs, events };
+  return { schedulePageStatus: res?.status ?? "not fetched (explicit slugs)", totalSlugsFound: slugs.length, from, returned: slice.length, allSlugs: slugs, events };
 }
 
 export async function GET(req: NextRequest) {
@@ -589,7 +589,7 @@ export async function GET(req: NextRequest) {
   if (req.nextUrl.searchParams.get("gcschedule")) {
     const sp = req.nextUrl.searchParams;
     try {
-      return NextResponse.json(await scanSchedule(sp.get("schedule") || "https://www.golfchannel.com/dp-world-tour/schedule", sp.get("year") || "2027", Number(sp.get("from")) || 0, Math.min(Number(sp.get("n")) || 60, 80)), { headers: noStoreHeaders });
+      return NextResponse.json(await scanSchedule(sp.get("schedule") || "https://www.golfchannel.com/dp-world-tour/schedule", sp.get("year") || "2027", Number(sp.get("from")) || 0, Math.min(Number(sp.get("n")) || 60, 80), (sp.get("slugs") || "").split(",").map((x) => x.trim()).filter(Boolean)), { headers: noStoreHeaders });
     } catch (e: any) {
       return NextResponse.json({ error: String(e?.message || e) }, { status: 500, headers: noStoreHeaders });
     }
