@@ -29,11 +29,12 @@ export const GC_EVENT_IDS: Record<string, GcEventEntry> = {
   "Volvo China Open": { id: "000001a2-0e7d-dd63-a9ff-affdd0f00000", slug: "volvo-china-open" },
   "Turkish Airlines Open": { id: "000001a2-0e7d-dd63-a9ff-affdd2090000", slug: "turkish-airlines-open" },
   "Estrella Damm Catalunya Championship": { id: "000001a2-0e7d-dd63-a9ff-affdd3170000", slug: "estrella-damm-catalunya-championship" },
-  "Open de Portugal": { id: null, slug: "open-de-portugal", tryNext: ["portugal-open", "open-de-portugal-2027"] },
+  "Open de Portugal": { id: null, slug: "open-de-portugal", tryNext: ["portugal-open (404)", "open-de-portugal-2027", "portugal-masters"] },
   "BMW International Open": { id: "000001a2-0e7d-dd63-a9ff-affdef480000", slug: "bmw-international-open" },
   "Soudal Open": { id: "000001a2-0e7d-dd63-a9ff-affdf0590000", slug: "soudal-open" },
   "KLM Open": { id: "000001a2-0e7d-dd63-a9ff-affdf15b0000", slug: "klm-open" },
-  "DS Automobiles 84 Open d'Italia": { id: null, slug: "ds-automobiles-84-open-d-italia", tryNext: ["ds-automobiles-84-open-ditalia", "open-d-italia", "open-ditalia", "italian-open"] },
+  // Golf Channel's page title is "DS Automobiles 84° Open d'Italia" (slug has no hyphen in d'Italia).
+  "DS Automobiles 84 Open d'Italia": { id: "000001a2-0e7d-dd63-a9ff-affdf3a10000", slug: "ds-automobiles-84-open-ditalia" },
   "Amgen Irish Open": { id: "000001a2-0e7d-dd63-a9ff-affdf4230000", slug: "amgen-irish-open" },
   "Husqvarna British Masters hosted by Sir Nick Faldo": { id: "000001a2-0e7e-dd63-a9ff-afff10e60000", slug: "husqvarna-british-masters-hosted-by-sir-nick-faldo" },
   "Omega European Masters": { id: "000001a2-0e7e-dd63-a9ff-afff11e00000", slug: "omega-european-masters" },
@@ -42,10 +43,10 @@ export const GC_EVENT_IDS: Record<string, GcEventEntry> = {
   "Alfred Dunhill Links Championship": { id: "000001a2-0e7e-dd63-a9ff-afff15ac0000", slug: "alfred-dunhill-links-championship" },
   "Open de Espana presented by Madrid": { id: "000001a2-0e7e-dd63-a9ff-afff16580000", slug: "open-de-espana-presented-by-madrid" },
   // Golf Channel calls last year's event "DP World India Championship" (no "Tour").
-  "DP World Tour India Championship": { id: null, slug: "dp-world-tour-india-championship", tryNext: ["dp-world-india-championship", "india-championship"] },
+  "DP World Tour India Championship": { id: "000001a2-0e7e-dd63-a9ff-afff17560000", slug: "dp-world-india-championship" },
   "Hong Kong Open": { id: "000001a2-0e7e-dd63-a9ff-afff17d00000", slug: "hong-kong-open" },
   "Abu Dhabi Championship": { id: "000001a2-0e7e-dd63-a9ff-afff2b3a0000", slug: "abu-dhabi-championship" },
-  "DP World Tour Championship": { id: null, slug: "dp-world-tour-championship", tryNext: ["dp-world-tour-championship-dubai", "world-tour-championship"] },
+  "DP World Tour Championship": { id: "000001a2-0e7e-dd63-a9ff-afff2c380000", slug: "dp-world-tour-championship-dubai" },
 };
 
 export function gcEventIdFor(tournamentName: string): string | null {
