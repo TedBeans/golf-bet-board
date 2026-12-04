@@ -68,7 +68,7 @@ function sortArrow(active: boolean, dir: SortDir): string {
   return dir === "asc" ? " ▲" : " ▼";
 }
 
-export default function LiveLeaderboardTable({ tournamentName }: { tournamentName: string }) {
+export default function LiveLeaderboardTable({ tournamentName, showStatsTab = true }: { tournamentName: string; showStatsTab?: boolean }) {
   const [tab, setTab] = useState<"leaderboard" | "stats">("leaderboard");
   const [rows, setRows] = useState<LeaderboardRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -195,9 +195,11 @@ export default function LiveLeaderboardTable({ tournamentName }: { tournamentNam
         <button className={tab === "leaderboard" ? "add-btn-inline" : "recap-btn"} onClick={() => setTab("leaderboard")}>
           Leaderboard
         </button>
-        <button className={tab === "stats" ? "add-btn-inline" : "recap-btn"} onClick={() => setTab("stats")}>
-          Greens &amp; Fairways
-        </button>
+        {showStatsTab && (
+          <button className={tab === "stats" ? "add-btn-inline" : "recap-btn"} onClick={() => setTab("stats")}>
+            Greens &amp; Fairways
+          </button>
+        )}
       </div>
 
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>

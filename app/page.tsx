@@ -743,7 +743,7 @@ export default function Page() {
                     <CourseFactsPanel tournamentName={tourn} />
                     <FieldCourseStatsTable tournamentName={tourn} />
                     {tournamentStarted ? (
-                      <LiveLeaderboardTable tournamentName={tourn} />
+                      <LiveLeaderboardTable tournamentName={tourn} showStatsTab={tm?.dataSource !== "dpwt" && tm?.dataSource !== "theopen"} />
                     ) : (
                       <CourseHistoryTable tournamentName={tourn} />
                     )}
