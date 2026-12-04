@@ -519,6 +519,59 @@ async function compareSources(idOrUrl: string, sampleN: number, all: boolean) {
   return out;
 }
 
+// ?gcschedule=1[&schedule=<url>][&year=2027][&from=0&n=60]
+// Reads Golf Channel's DP World Tour schedule page, then each event page, and lists every
+// data-event-id on each page WITH CONTEXT (position, repeat count, surrounding markup, and
+// what the Leaderboard returns for it) so the page's OWN id can be told apart from ticker ids.
+async function scanSchedule(schedule: string, year: string, from: number, n: number) {
+  const hdr = { ...BROWSER_HEADERS };
+  const res = await fetch(schedule, { headers: hdr, cache: "no-store", signal: AbortSignal.timeout(15000) });
+  const html = await res.text();
+  const slugs = Array.from(new Set(Array.from(html.matchAll(new RegExp(`/dp-world-tour/(\\d{4})/([a-z0-9-]+)`, "gi"))).map((m) => `${m[1]}/${m[2]}`)))
+    .filter((x) => x.startsWith(year + "/") || year === "all");
+  const slice = slugs.slice(from, from + n);
+  const events: any[] = new Array(slice.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < slice.length) {
+      const i = next++;
+      const url = `https://www.golfchannel.com/dp-world-tour/${slice[i]}`;
+      try {
+        const r = await fetch(url, { headers: hdr, cache: "no-store", signal: AbortSignal.timeout(15000) });
+        const h = await r.text();
+        const title = (h.match(/<title>([^<]*)<\/title>/i)?.[1] ?? "").trim();
+        const dates = (h.match(/([A-Z][a-z]+ \d{1,2} \u2013 \d{1,2}, \d{4}[^<]{0,80})/)?.[1] ?? "").trim();
+        const ids: Record<string, { count: number; firstPct: number; ctx: string }> = {};
+        for (const m of h.matchAll(/data-event-id="([0-9a-f-]{36})"/gi)) {
+          const id = m[1];
+          if (!ids[id]) {
+            const at = m.index ?? 0;
+            ids[id] = { count: 0, firstPct: Math.round((at / h.length) * 100), ctx: h.slice(Math.max(0, at - 140), at + 40).replace(/\s+/g, " ") };
+          }
+          ids[id].count++;
+        }
+        const cands: any[] = [];
+        for (const [id, info] of Object.entries(ids).slice(0, 6)) {
+          let lbInfo: any = null;
+          try {
+            const lu = await gcGet("LastUpdated", GQL_LAST_UPDATED, { id: `event-${id}-leaderboard` });
+            const ts = lu?.data?.LastUpdated?.timestamp;
+            const lb = await gcGet("Leaderboard", GQL_LEADERBOARD, { id: `event-${id}-leaderboard`, timestamp: ts });
+            const L = lb?.data?.Leaderboard;
+            lbInfo = L ? { players: (L.rows || []).filter((x: any) => x?.golferId).length, currentRound: L.currentRound } : { empty: true };
+          } catch (e: any) { lbInfo = { error: String(e?.message || e).slice(0, 80) }; }
+          cands.push({ id, ...info, leaderboard: lbInfo });
+        }
+        events[i] = { slug: slice[i], status: r.status, title, dates, candidates: cands };
+      } catch (e: any) {
+        events[i] = { slug: slice[i], error: String(e?.message || e) };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  return { schedulePageStatus: res.status, totalSlugsFound: slugs.length, from, returned: slice.length, allSlugs: slugs, events };
+}
+
 export async function GET(req: NextRequest) {
   const noStoreHeaders = { "Cache-Control": "no-store, no-cache, must-revalidate" };
   const eventQuery = req.nextUrl.searchParams.get("event");
@@ -532,6 +585,15 @@ export async function GET(req: NextRequest) {
       return null;
     }
   };
+
+  if (req.nextUrl.searchParams.get("gcschedule")) {
+    const sp = req.nextUrl.searchParams;
+    try {
+      return NextResponse.json(await scanSchedule(sp.get("schedule") || "https://www.golfchannel.com/dp-world-tour/schedule", sp.get("year") || "2027", Number(sp.get("from")) || 0, Math.min(Number(sp.get("n")) || 60, 80)), { headers: noStoreHeaders });
+    } catch (e: any) {
+      return NextResponse.json({ error: String(e?.message || e) }, { status: 500, headers: noStoreHeaders });
+    }
+  }
 
   const compare = req.nextUrl.searchParams.get("compare");
   if (compare) {
