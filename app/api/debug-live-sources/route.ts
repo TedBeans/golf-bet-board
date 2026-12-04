@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { fetchGolfChannelModel, loadGcHoleScores, GcName } from "../../../lib/golfChannel";
+import { fetchDgEuroLiveModel, findDgEuroPlayerMatch, computeDgEuroRoundStats, dgEuroRoundsPlayed } from "../../../lib/dgEuroLiveModel";
+
+export const maxDuration = 60;
 
 // Temporary read-only probe: tests, FROM VERCEL'S SERVERS (not a browser, not
 // the dev sandbox), which public score feeds respond to a plain server-side
@@ -400,6 +404,99 @@ async function dump(eventQuery: string, playerQuery: string | null) {
   return out;
 }
 
+// ?compare=<golfchannel event UUID | golfchannel event page URL>[&n=20][&all=1]
+// Runs DataGolf's DP World Tour scrape and Golf Channel side by side on the
+// same live event and reports every disagreement (leaderboard totals, thru,
+// round scores, hole strokes, par), plus how long each source took.
+async function compareSources(idOrUrl: string, sampleN: number, all: boolean) {
+  const out: any = {};
+  let eventId = idOrUrl;
+  if (/^https?:/.test(idOrUrl)) {
+    const res = await fetch(idOrUrl, { headers: BROWSER_HEADERS, cache: "no-store", signal: AbortSignal.timeout(15000) });
+    const html = await res.text();
+    const m = html.match(/data-event-id="([0-9a-f-]{36})"/i);
+    out.pageStatus = res.status;
+    if (!m) return { error: "no data-event-id found on that page", pageStatus: res.status, bytes: html.length };
+    eventId = m[1];
+  }
+  out.gcEventId = eventId;
+
+  const t0 = Date.now();
+  const dgP = fetchDgEuroLiveModel().then((m) => ({ m, ms: Date.now() - t0 })).catch((e) => ({ m: null, ms: Date.now() - t0, err: String(e?.message || e) }));
+  let cache: Record<string, GcName> = {};
+  const t1 = Date.now();
+  const gcP = fetchGolfChannelModel(eventId, { load: async () => cache, save: async (n) => { cache = n; } }).then((m) => ({ m, ms: Date.now() - t1 })).catch((e) => ({ m: null, ms: Date.now() - t1, err: String(e?.message || e) }));
+  const [dg, gc]: any[] = await Promise.all([dgP, gcP]);
+  out.timing = { datagolfMs: dg.ms, golfChannelMs: gc.ms };
+  if (!dg.m || !gc.m) return { ...out, datagolfError: dg.err, golfChannelError: gc.err };
+
+  out.event = { datagolf: dg.m.eventName, datagolfPlayers: dg.m.players.length, golfChannelPlayers: gc.m.players.length, datagolfRound: dg.m.currentRound, golfChannelRound: gc.m.currentRound };
+
+  const pairs: { g: any; d: any }[] = [];
+  const onlyGc: string[] = [];
+  const nameMismatch: string[] = [];
+  for (const g of gc.m.players) {
+    const d = findDgEuroPlayerMatch(g.displayName, dg.m.players);
+    if (!d) { onlyGc.push(g.displayName); continue; }
+    if (d.displayName.toLowerCase() !== g.displayName.toLowerCase()) nameMismatch.push(`${g.displayName} ~ ${d.displayName}`);
+    pairs.push({ g, d });
+  }
+  const matchedD = new Set(pairs.map((x) => x.d.playerNum));
+  out.onlyInGolfChannel = onlyGc;
+  out.onlyInDataGolf = dg.m.players.filter((p: any) => !matchedD.has(p.playerNum)).map((p: any) => p.displayName);
+  out.fuzzyNameMatches = nameMismatch;
+
+  const diffs: string[] = [];
+  let totalAgree = 0, thruAgree = 0, thruCompared = 0, gcAhead = 0, dgAhead = 0;
+  for (const { g, d } of pairs) {
+    if (g.currentScore === d.currentScore) totalAgree++; else diffs.push(`${g.displayName}: total GC ${g.currentScore} vs DG ${d.currentScore}`);
+    const gt = g.thru === "F" ? 18 : typeof g.thru === "number" ? g.thru : null;
+    const dt = d.thru === "F" ? 18 : typeof d.thru === "number" ? d.thru : null;
+    if (g.round === d.round) {
+      thruCompared++;
+      if (gt === dt) thruAgree++;
+      else if ((gt ?? 0) > (dt ?? 0)) gcAhead++; else dgAhead++;
+    }
+  }
+  out.leaderboard = { compared: pairs.length, totalToParAgree: totalAgree, sameRoundCompared: thruCompared, thruAgree, golfChannelAheadByThru: gcAhead, datagolfAheadByThru: dgAhead, firstDisagreements: diffs.slice(0, 25) };
+
+  const sample = (all ? pairs : pairs.slice(0, sampleN));
+  const rounds = Array.from({ length: gc.m.currentRound ?? 1 }, (_, i) => i + 1);
+  const reqs = sample.flatMap(({ g }) => rounds.map((r) => ({ playerNum: g.playerNum, round: r })));
+  const t2 = Date.now();
+  await loadGcHoleScores(gc.m, reqs, undefined, 40000);
+  out.timing.golfChannelScorecardsMs = Date.now() - t2;
+  out.timing.scorecardRequests = reqs.length;
+
+  let holesCompared = 0, holeMismatch = 0, parMismatch = 0, missingDgRound = 0, missingGcRound = 0, roundScoreAgree = 0, roundScoreCompared = 0;
+  const holeDiffs: string[] = [];
+  for (const { g, d } of sample) {
+    const dgRounds = dgEuroRoundsPlayed(dg.m, d.playerNum);
+    for (const r of rounds) {
+      const gr = gc.m.playerScores[g.playerNum]?.[String(r)];
+      const dr = dg.m.playerScores?.[d.playerNum]?.[String(r)];
+      if (gr && !dr) { missingDgRound++; continue; }
+      if (dr && !gr) { missingGcRound++; continue; }
+      if (!gr || !dr) continue;
+      for (let h = 1; h <= 18; h++) {
+        const a = gr[String(h)], b = dr[String(h)];
+        const an = typeof a === "number" ? a : null, bn = typeof b === "number" ? b : null;
+        if (an === null && bn === null) continue;
+        holesCompared++;
+        if (an !== bn) { holeMismatch++; if (holeDiffs.length < 25) holeDiffs.push(`${g.displayName} R${r} H${h}: GC ${an} vs DG ${bn}`); }
+        const pa = gc.m.scorecard[gr.course_code]?.[String(h)]?.par;
+        const pb = dg.m.scorecard?.[dr.course_code]?.[String(h)]?.par;
+        if (pa !== undefined && pb !== undefined && Number(pa) !== Number(pb)) parMismatch++;
+      }
+      const sa = computeDgEuroRoundStats(gc.m, g.playerNum, r), sb = computeDgEuroRoundStats(dg.m, d.playerNum, r);
+      if (sa && sb) { roundScoreCompared++; if (sa.scoreToPar === sb.scoreToPar && sa.thru === sb.thru) roundScoreAgree++; }
+    }
+    void dgRounds;
+  }
+  out.holes = { playersSampled: sample.length, holesCompared, holeStrokeMismatches: holeMismatch, parMismatches: parMismatch, roundsOnlyGolfChannelHas: missingDgRound, roundsOnlyDataGolfHas: missingGcRound, roundScoreAndThruAgree: `${roundScoreAgree}/${roundScoreCompared}`, firstMismatches: holeDiffs };
+  return out;
+}
+
 export async function GET(req: NextRequest) {
   const noStoreHeaders = { "Cache-Control": "no-store, no-cache, must-revalidate" };
   const eventQuery = req.nextUrl.searchParams.get("event");
@@ -413,6 +510,16 @@ export async function GET(req: NextRequest) {
       return null;
     }
   };
+
+  const compare = req.nextUrl.searchParams.get("compare");
+  if (compare) {
+    const n = Math.min(Number(req.nextUrl.searchParams.get("n")) || 20, 80);
+    try {
+      return NextResponse.json(await compareSources(compare, n, !!req.nextUrl.searchParams.get("all")), { headers: noStoreHeaders });
+    } catch (e: any) {
+      return NextResponse.json({ error: String(e?.message || e) }, { status: 500, headers: noStoreHeaders });
+    }
+  }
 
   if (req.nextUrl.searchParams.get("gqlflow2")) {
     return NextResponse.json(await gqlFlow2(req.nextUrl.searchParams.get("event") || GC_DEFAULT_EVENT), { headers: noStoreHeaders });
