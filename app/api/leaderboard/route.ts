@@ -7,6 +7,7 @@ import { fetchOpenLeaderboard } from "../../../lib/theopen";
 import { extractOpenPlayers, computeOpenStats } from "../../../lib/openMatch";
 import { computePositions, PositionEntry, positionRank } from "../../../lib/positions";
 import { noCacheJson } from "../../../lib/noCacheJson";
+import { loadDpwtLeaderboardModel } from "../../../lib/dpwtRuntime";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -71,6 +72,25 @@ export async function GET(req: NextRequest) {
         };
       });
 
+      return noCacheJson({ ok: true, players: sortByPosition(rows) });
+    } catch (e: any) {
+      return noCacheJson({ error: e.message || "Failed to load leaderboard" }, { status: 500 });
+    }
+  }
+
+  if (tournamentMap?.dataSource === "dpwt") {
+    try {
+      const { model } = await loadDpwtLeaderboardModel(tournamentMap, tournament);
+      const entries: PositionEntry[] = model.players.map((p) => ({ id: p.playerNum, totalToPar: p.currentScore }));
+      const positions = computePositions(entries);
+      const rows: LeaderboardRow[] = model.players.map((p) => ({
+        id: p.playerNum,
+        name: p.displayName,
+        position: p.currentScore === null ? null : (positions.get(p.playerNum) ?? p.currentPos ?? null),
+        totalToPar: p.currentScore,
+        todayToPar: p.today,
+        thru: p.thru === "F" ? 18 : typeof p.thru === "number" ? p.thru : null,
+      }));
       return noCacheJson({ ok: true, players: sortByPosition(rows) });
     } catch (e: any) {
       return noCacheJson({ error: e.message || "Failed to load leaderboard" }, { status: 500 });

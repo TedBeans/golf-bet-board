@@ -8,6 +8,7 @@ import { fetchOpenLeaderboard } from "../../../lib/theopen";
 import { extractOpenPlayers, findOpenPlayerMatch, extractOpenHoleScorecard, computeOpenStats } from "../../../lib/openMatch";
 import { computePositions, PositionEntry } from "../../../lib/positions";
 import { noCacheJson } from "../../../lib/noCacheJson";
+import { loadDpwtLeaderboardModel, dpwtHoleScorecard } from "../../../lib/dpwtRuntime";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -75,6 +76,34 @@ export async function GET(req: NextRequest) {
         gir: null, // not derivable from theopen.com's traditional feed
         fairways: null,
       };
+      return noCacheJson({ available: true, player: row.displayName, position, totalToPar, scorecard, summary });
+    } catch (e: any) {
+      return noCacheJson({ error: e.message || "Failed to load scorecard" }, { status: 500 });
+    }
+  }
+
+  if (tournamentMap?.dataSource === "dpwt") {
+    try {
+      const { model, source } = await loadDpwtLeaderboardModel(tournamentMap, tournament);
+      const { row, scorecard } = await dpwtHoleScorecard(model, source, player, roundNum);
+      if (!row) {
+        return noCacheJson({ error: `No match for ${player} on the leaderboard` }, { status: 404 });
+      }
+      const positions = computePositions(model.players.map((p) => ({ id: p.playerNum, totalToPar: p.currentScore })));
+      const position = row.currentScore === null ? null : (positions.get(row.playerNum) ?? row.currentPos ?? null);
+      const totalToPar = row.currentScore;
+      if (!scorecard) {
+        return noCacheJson({
+          available: false,
+          player: row.displayName,
+          position,
+          totalToPar,
+          message: `No scorecard found for ${row.displayName} in ${round} yet.`,
+        });
+      }
+      // gir/fairways stay null: no per-round source for them on this tour
+      // (entered by hand on DP World Tour weeks).
+      const summary = { ...summarizeHoleScores(scorecard), gir: null, fairways: null };
       return noCacheJson({ available: true, player: row.displayName, position, totalToPar, scorecard, summary });
     } catch (e: any) {
       return noCacheJson({ error: e.message || "Failed to load scorecard" }, { status: 500 });

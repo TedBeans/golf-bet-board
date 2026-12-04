@@ -30,19 +30,7 @@ const SYNC_LOCK_MS = 45000;
 // until you compare two fetches mid-round and get different answers for
 // the same URL. Force it dynamic and uncacheable at every layer: this is
 // the actual grading engine, not just a debug route.
-import { gcEventIdFor } from "../../../lib/gcEventIds";
-
-// Tournaments switched to Golf Channel without touching the mapping. An
-// explicit mapping gcEventId always wins; otherwise a tournament in this set
-// uses the id from lib/gcEventIds.ts. Widen the set once the Golf Channel vs
-// DataGolf compare is happy.
-const GC_DEFAULT_ON = new Set<string>(["Nedbank Golf Challenge in honour of Gary Player"]);
-function resolveGcEventId(tm: { dataSource?: string; gcEventId?: string } | undefined, name: string): string | undefined {
-  if (tm?.dataSource !== "dpwt") return undefined;
-  if (tm.gcEventId) return tm.gcEventId;
-  if (!GC_DEFAULT_ON.has(name)) return undefined;
-  return gcEventIdFor(name) ?? undefined;
-}
+import { resolveGcEventId, gcNameStore } from "../../../lib/dpwtRuntime";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -228,13 +216,6 @@ export async function GET() {
   // Keyed per data source: "datagolf" for the usual DataGolf scrape, or
   // "gc:<eventId>" for a tournament mapped to Golf Channel (gcEventId).
   const dgEuroCaches = new Map<string, DgEuroLiveModel | null>();
-  function gcNameStore(eventId: string): GcNameStore {
-    const key = `golf-bet-board:gc-names:${eventId}`;
-    return {
-      load: async () => ((await redis.get(key)) as Record<string, { first: string; last: string }> | null) ?? {},
-      save: async (names) => { await redis.set(key, names); },
-    };
-  }
   // Golf Channel serves leaderboard-level data for the whole field in one
   // call, but hole-by-hole scorecards one player-round at a time - so only
   // fetch those for players actually in an open bet, for the round that bet
