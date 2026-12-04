@@ -40,6 +40,7 @@ export type Bet = {
   t: string; // tournament
   r: string; // round
   time: string;
+  teeAt?: string; // ISO instant of the real tee time, set when a source (Golf Channel) gives one - lets a tee time after Central midnight count as tomorrow instead of looking already passed
   player: string;
   bet: string;
   stat: number | null;

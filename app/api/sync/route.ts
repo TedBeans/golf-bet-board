@@ -97,8 +97,13 @@ export async function GET() {
     return rows.find(r => normTT(r.displayName).includes(t) || t.includes(normTT(r.displayName))) || null;
   }
   for (const b of bets) {
-    if (b.personal || b.time) continue;
     const tm = mapping.tournaments?.[b.t];
+    // A bet that already has a time is normally left alone, except a Golf
+    // Channel bet with no tee instant yet: its time was filled earlier (by
+    // hand or from DataGolf) and gets replaced by the exact one so promotion
+    // can compare real instants.
+    const needsTeeInstant = !!b.time && !b.teeAt && !!resolveGcEventId(tm, b.t);
+    if (b.personal || (b.time && !needsTeeInstant)) continue;
     if (tm?.dataSource === "dpwt") {
       const teeGcId = resolveGcEventId(tm, b.t);
       const teeKey = teeGcId ? `gc:${teeGcId}` : "datagolf";
@@ -127,10 +132,12 @@ export async function GET() {
         const t = new Date(iso);
         if (!isNaN(t.getTime())) {
           b.time = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit", hour12: true }).format(t);
+          b.teeAt = t.toISOString();
           teeTimesChanged = true;
         }
         continue;
       }
+      if (needsTeeInstant) continue; // keep the existing time rather than swap in a lesser source
       if (!match.teetime) continue;
       // match.teetime is whatever round the blob's own row for this
       // player currently shows (match.round), not necessarily the round
@@ -456,7 +463,11 @@ export async function GET() {
     if (!bet.personal && bet.status === "pending") {
       const teeMinutes = timeToMinutes(bet.time);
       const dateReached = !bet.loadedDate || todayCentral >= bet.loadedDate;
-      if (dateReached && nowMinutes >= teeMinutes) {
+      // With a real tee instant (Golf Channel) compare instants, not times of
+      // day: a 12:44 AM Central tee time is tomorrow, and a bare time-of-day
+      // check would call it already passed at 9 PM tonight.
+      const teed = bet.teeAt ? Date.now() >= new Date(bet.teeAt).getTime() : dateReached && nowMinutes >= teeMinutes;
+      if (teed) {
         bet.status = "live";
         updatedCount += 1;
       }
@@ -492,6 +503,14 @@ export async function GET() {
         bet.status = "pending";
         updatedCount += 1;
       }
+    }
+
+    // Undo an early promotion: a bet with a known future tee instant and no
+    // data yet can't be live (earlier syncs promoted by time of day only).
+    if (!bet.personal && bet.status === "live" && bet.teeAt && Date.now() < new Date(bet.teeAt).getTime()
+        && (bet.thru === null || bet.thru === undefined) && (bet.stat === null || bet.stat === undefined)) {
+      bet.status = "pending";
+      updatedCount += 1;
     }
 
     if (bet.status === "hit" || bet.status === "miss") continue; // already decided - stop pulling for it

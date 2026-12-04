@@ -575,9 +575,19 @@ export default function Page() {
     (personalGroups[b.t] = personalGroups[b.t] || []).push(b);
   });
 
+  // Tee time as minutes into today (Central); a tee instant on a later
+  // Central date (e.g. 12:44 AM tomorrow for an overseas event) sorts after
+  // everything today instead of looking like the earliest of the day.
+  const todayCtKey = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
+  const orderMinutes = (bet: Bet) => {
+    const m = timeToMinutes(bet.time);
+    if (!bet.teeAt) return m;
+    const d = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(bet.teeAt));
+    return d > todayCtKey ? m + 1440 : m;
+  };
   const tournamentOrder = Object.keys(groups).sort((a, b) => {
-    const earliestA = Math.min(...Object.values(groups[a]).flat().map((bet) => timeToMinutes(bet.time)));
-    const earliestB = Math.min(...Object.values(groups[b]).flat().map((bet) => timeToMinutes(bet.time)));
+    const earliestA = Math.min(...Object.values(groups[a]).flat().map(orderMinutes));
+    const earliestB = Math.min(...Object.values(groups[b]).flat().map(orderMinutes));
     return earliestA - earliestB;
   });
 
@@ -792,7 +802,7 @@ export default function Page() {
             {Object.keys(groups[tourn]).map((round) => {
               const items = groups[tourn][round]
                 .slice()
-                .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
+                .sort((a, b) => orderMinutes(a) - orderMinutes(b));
               return (
                 <div key={round}>
                   <div className="round-label">{round}</div>
