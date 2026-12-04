@@ -1,5 +1,5 @@
 import { unescapeJsStringLiteral } from "./datagolf";
-import { normalizeName } from "./nameNorm";
+import { matchPlayerName } from "./playerMatch";
 
 // datagolf.com hosts a DP World Tour equivalent of the PGA Tour live-model
 // page already scraped in lib/datagolf.ts - same site, same embedded-JSON-
@@ -400,37 +400,13 @@ export function dgEuroCurrentThru(model: DgEuroLiveModel, playerNum: string): nu
   return stats ? stats.thru : null;
 }
 
-// Same tiered fuzzy match (exact, last-name-only, prefix, substring,
-// token-set) as every other player matcher in this app.
+// Finds the one player a bet's free-text name refers to, or null. Matches on
+// surname AND first name (see lib/playerMatch.ts for the rules and the real
+// wrong-player cases this replaced: Nacho Elvira -> Manuel Elvira, Si Woo Kim
+// -> Nathan Kimsey). A null here means the bet shows no auto stats rather
+// than stats from the wrong golfer.
 export function findDgEuroPlayerMatch(betPlayerName: string, players: DgEuroPlayerRow[]): DgEuroPlayerRow | null {
-  const norm = (s: string) => normalizeName(s).toLowerCase();
-  const target = norm(betPlayerName);
-  const tokens = target.split(/\s+/).filter(Boolean);
-  const lastToken = tokens[tokens.length - 1];
-
-  let match = players.find((p) => norm(p.displayName) === target);
-  if (match) return match;
-
-  match = players.find((p) => norm(p.lastName) === lastToken);
-  if (match) return match;
-
-  match = players.find((p) => {
-    const pLast = norm(p.lastName);
-    return pLast.length > 2 && lastToken.length > 2 && (pLast.startsWith(lastToken) || lastToken.startsWith(pLast));
-  });
-  if (match) return match;
-
-  match = players.find((p) => norm(p.displayName).includes(target) || target.includes(norm(p.lastName)));
-  if (match) return match;
-
-  const candidates = players.filter((p) => {
-    const pTokens = norm(p.displayName).split(/\s+/).filter(Boolean);
-    if (pTokens.length === 0) return false;
-    return tokens.every((t) => pTokens.includes(t)) || pTokens.every((pt) => tokens.includes(pt));
-  });
-  if (candidates.length === 1) return candidates[0];
-
-  return null;
+  return matchPlayerName(betPlayerName, players);
 }
 
 // --- Tee time conversion -----------------------------------------------
