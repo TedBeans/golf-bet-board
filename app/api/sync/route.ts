@@ -30,6 +30,20 @@ const SYNC_LOCK_MS = 45000;
 // until you compare two fetches mid-round and get different answers for
 // the same URL. Force it dynamic and uncacheable at every layer: this is
 // the actual grading engine, not just a debug route.
+import { gcEventIdFor } from "../../../lib/gcEventIds";
+
+// Tournaments switched to Golf Channel without touching the mapping. An
+// explicit mapping gcEventId always wins; otherwise a tournament in this set
+// uses the id from lib/gcEventIds.ts. Widen the set once the Golf Channel vs
+// DataGolf compare is happy.
+const GC_DEFAULT_ON = new Set<string>(["Nedbank Golf Challenge in honour of Gary Player"]);
+function resolveGcEventId(tm: { dataSource?: string; gcEventId?: string } | undefined, name: string): string | undefined {
+  if (tm?.dataSource !== "dpwt") return undefined;
+  if (tm.gcEventId) return tm.gcEventId;
+  if (!GC_DEFAULT_ON.has(name)) return undefined;
+  return gcEventIdFor(name) ?? undefined;
+}
+
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
@@ -86,15 +100,20 @@ export async function GET() {
     if (b.personal || b.time) continue;
     const tm = mapping.tournaments?.[b.t];
     if (tm?.dataSource === "dpwt") {
-      const teeKey = tm.gcEventId ? `gc:${tm.gcEventId}` : "datagolf";
+      const teeGcId = resolveGcEventId(tm, b.t);
+      const teeKey = teeGcId ? `gc:${teeGcId}` : "datagolf";
       if (!dgEuroModelsForTeeTimes.has(teeKey)) {
+        let m: DgEuroLiveModel | null = null;
         try {
-          dgEuroModelsForTeeTimes.set(teeKey, tm.gcEventId
-            ? await fetchGolfChannelModel(tm.gcEventId, gcNameStore(tm.gcEventId))
-            : await fetchDgEuroLiveModel());
-        } catch {
-          dgEuroModelsForTeeTimes.set(teeKey, null);
+          if (teeGcId) {
+            const gc = await fetchGolfChannelModel(teeGcId, gcNameStore(teeGcId));
+            if (gc.players.length > 0) m = gc;
+          }
+        } catch { /* fall through to DataGolf */ }
+        if (!m) {
+          try { m = await fetchDgEuroLiveModel(); } catch { m = null; }
         }
+        dgEuroModelsForTeeTimes.set(teeKey, m);
       }
       const teeModel = dgEuroModelsForTeeTimes.get(teeKey);
       if (!teeModel) continue;
@@ -219,7 +238,7 @@ export async function GET() {
     const requests: { playerNum: string; round: number }[] = [];
     for (const b of bets) {
       if (b.status === "hit" || b.status === "miss" || b.status === "pending") continue;
-      if (mapping.tournaments?.[b.t]?.gcEventId !== eventId) continue;
+      if (resolveGcEventId(mapping.tournaments?.[b.t], b.t) !== eventId) continue;
       const round = roundNumberFromLabel(b.r);
       if (!round) continue;
       const row = findDgEuroPlayerMatch(b.player, model.players);
@@ -229,14 +248,22 @@ export async function GET() {
     return model;
   }
   async function getDgEuroModel(tournamentName: string): Promise<DgEuroLiveModel | null> {
-    const gcEventId = mapping.tournaments?.[tournamentName]?.gcEventId;
+    const gcEventId = resolveGcEventId(mapping.tournaments?.[tournamentName], tournamentName);
     const key = gcEventId ? `gc:${gcEventId}` : "datagolf";
     if (!dgEuroCaches.has(key)) {
-      try {
-        dgEuroCaches.set(key, gcEventId ? await buildGolfChannelModel(gcEventId) : await fetchDgEuroLiveModel());
-      } catch {
-        dgEuroCaches.set(key, null);
+      let m: DgEuroLiveModel | null = null;
+      if (gcEventId) {
+        // Golf Channel first; an error or an empty leaderboard falls back to
+        // DataGolf for this pass so cards never go blank.
+        try {
+          const gc = await buildGolfChannelModel(gcEventId);
+          if (gc.players.length > 0) m = gc;
+        } catch { /* fall back below */ }
       }
+      if (!m) {
+        try { m = await fetchDgEuroLiveModel(); } catch { m = null; }
+      }
+      dgEuroCaches.set(key, m);
     }
     return dgEuroCaches.get(key) ?? null;
   }
