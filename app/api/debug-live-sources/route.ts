@@ -414,10 +414,32 @@ async function compareSources(idOrUrl: string, sampleN: number, all: boolean) {
   if (/^https?:/.test(idOrUrl)) {
     const res = await fetch(idOrUrl, { headers: BROWSER_HEADERS, cache: "no-store", signal: AbortSignal.timeout(15000) });
     const html = await res.text();
-    const m = html.match(/data-event-id="([0-9a-f-]{36})"/i);
+    // A tournament page can hold SEVERAL data-event-id values (scores ticker, other events),
+    // so the first match is not reliably this page's event. Check each candidate's course
+    // name (from EventTees) against the page text and pick the one that matches.
+    const ids = Array.from(new Set(Array.from(html.matchAll(/data-event-id="([0-9a-f-]{36})"/gi)).map((x) => x[1])));
     out.pageStatus = res.status;
-    if (!m) return { error: "no data-event-id found on that page", pageStatus: res.status, bytes: html.length };
-    eventId = m[1];
+    if (ids.length === 0) return { error: "no data-event-id found on that page", pageStatus: res.status, bytes: html.length };
+    const lowerHtml = html.toLowerCase();
+    const candidates: any[] = [];
+    for (const id of ids.slice(0, 8)) {
+      try {
+        const lu = await gcGet("LastUpdated", GQL_LAST_UPDATED, { id: `event-${id}-event-tees` });
+        const ts = lu?.data?.LastUpdated?.timestamp;
+        const t = await gcGet("EventTees", GQL_EVENT_TEES, { id: `event-${id}-event-tees`, timestamp: ts });
+        const tees = t?.data?.EventTees;
+        const courseName = tees?.round1Tees?.courseName ?? tees?.round2Tees?.courseName ?? null;
+        const words = String(courseName ?? "").toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+        const nameOnPage = !!courseName && words.length > 0 && words.every((w) => lowerHtml.includes(w));
+        candidates.push({ id, courseName, courseNameOnPage: nameOnPage });
+      } catch (e: any) {
+        candidates.push({ id, error: String(e?.message || e) });
+      }
+    }
+    out.candidates = candidates;
+    const pick = candidates.filter((c) => c.courseNameOnPage);
+    if (pick.length !== 1) return { ...out, error: pick.length === 0 ? "no candidate's course name appears on the page - pass the right id as ?compare=<uuid>" : "several candidates match - pass one as ?compare=<uuid>" };
+    eventId = pick[0].id;
   }
   out.gcEventId = eventId;
 
