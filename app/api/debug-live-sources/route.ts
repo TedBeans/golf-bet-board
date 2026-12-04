@@ -17,6 +17,14 @@ import { NextRequest, NextResponse } from "next/server";
 // - /api/debug-live-sources?url=https://...  -> probe one extra URL (host must be
 //                                              on ALLOWED_HOSTS below)
 //
+// - /api/debug-live-sources?dump=1&event=australian&player=Niemann
+//                                           -> raw (trimmed) JSON for ONE player
+//                                              from ESPN's scoreboard + leaderboard
+//                                              feeds, plus ESPN's core API
+//                                              linescores/status for that player,
+//                                              to see whether hole-by-hole scores
+//                                              and "thru" are available
+//
 // Nothing here is parsed into app data; it only reports what came back. Delete
 // once a real integration exists.
 export const dynamic = "force-dynamic";
@@ -122,10 +130,70 @@ async function probe(url: string, eventQuery: string | null) {
   }
 }
 
+async function getJson(url: string): Promise<{ status: number; json: any | null; error?: string }> {
+  try {
+    const res = await fetch(url, { headers: BROWSER_HEADERS, cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(12000) });
+    const text = await res.text();
+    try {
+      return { status: res.status, json: JSON.parse(text) };
+    } catch {
+      return { status: res.status, json: null, error: `not JSON: ${text.slice(0, 200).replace(/\s+/g, " ")}` };
+    }
+  } catch (e: any) {
+    return { status: 0, json: null, error: String(e?.message || e) };
+  }
+}
+
+function trim(v: any, max: number): string {
+  const s = JSON.stringify(v, null, 1) ?? "null";
+  return s.length > max ? s.slice(0, max) + `... [truncated, ${s.length} chars total]` : s;
+}
+
+function findCompetitor(json: any, eventRe: RegExp, playerRe: RegExp | null) {
+  const ev = (json?.events || []).find((e: any) => eventRe.test(`${e?.name ?? ""} ${e?.shortName ?? ""}`));
+  const comps: any[] = ev?.competitions?.[0]?.competitors || [];
+  const comp = playerRe ? comps.find((c) => playerRe.test(c?.athlete?.displayName ?? c?.athlete?.fullName ?? "")) : comps[0];
+  return { ev, comp };
+}
+
+async function dump(eventQuery: string, playerQuery: string | null) {
+  const eventRe = new RegExp(eventQuery, "i");
+  const playerRe = playerQuery ? new RegExp(playerQuery, "i") : null;
+  const out: any = { eventQuery, playerQuery };
+
+  const sb = await getJson("https://site.api.espn.com/apis/site/v2/sports/golf/eur/scoreboard");
+  const sbHit = findCompetitor(sb.json, eventRe, playerRe);
+  out.scoreboard = { status: sb.status, eventId: sbHit.ev?.id ?? null, competitorId: sbHit.comp?.id ?? null, competitorRaw: sbHit.comp ? trim(sbHit.comp, 5000) : "no match" };
+
+  const lb = await getJson("https://site.web.api.espn.com/apis/site/v2/sports/golf/leaderboard?league=eur");
+  const lbHit = findCompetitor(lb.json, eventRe, playerRe);
+  out.leaderboard = { status: lb.status, competitorId: lbHit.comp?.id ?? null, competitorRaw: lbHit.comp ? trim(lbHit.comp, 5000) : "no match" };
+
+  const eventId = sbHit.ev?.id ?? lbHit.ev?.id;
+  const compId = sbHit.comp?.id ?? lbHit.comp?.id;
+  if (eventId && compId) {
+    const base = `https://sports.core.api.espn.com/v2/sports/golf/leagues/eur/events/${eventId}/competitions/${eventId}/competitors/${compId}`;
+    const [ls, st, sc] = await Promise.all([getJson(`${base}/linescores`), getJson(`${base}/status`), getJson(`${base}/scorecards`)]);
+    out.core = {
+      base,
+      linescores: { status: ls.status, error: ls.error, raw: trim(ls.json, 6000) },
+      status: { status: st.status, error: st.error, raw: trim(st.json, 3000) },
+      scorecards: { status: sc.status, error: sc.error, raw: trim(sc.json, 3000) },
+    };
+  } else {
+    out.core = "skipped - no event/competitor id found";
+  }
+  return out;
+}
+
 export async function GET(req: NextRequest) {
   const noStoreHeaders = { "Cache-Control": "no-store, no-cache, must-revalidate" };
   const eventQuery = req.nextUrl.searchParams.get("event");
   const extra = req.nextUrl.searchParams.get("url");
+
+  if (req.nextUrl.searchParams.get("dump")) {
+    return NextResponse.json(await dump(eventQuery || "australian", req.nextUrl.searchParams.get("player")), { headers: noStoreHeaders });
+  }
 
   let urls = CANDIDATES;
   if (extra) {
