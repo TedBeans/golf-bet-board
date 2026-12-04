@@ -6,16 +6,18 @@ import { fetchGolfChannelModel, loadGcHoleScores, GcNameStore } from "./golfChan
 import { DgEuroLiveModel, fetchDgEuroLiveModel, findDgEuroPlayerMatch, computeDgEuroRoundStats } from "./dgEuroLiveModel";
 import type { HoleScore, HoleScorecard } from "./pgaScorecard";
 
-// Tournaments switched to Golf Channel without touching the mapping. An
-// explicit mapping gcEventId always wins; otherwise a tournament in this set
-// uses the id from lib/gcEventIds.ts. Widen the set once the Golf Channel vs
-// DataGolf compare is happy.
-export const GC_DEFAULT_ON = new Set<string>(["Nedbank Golf Challenge in honour of Gary Player"]);
+// Golf Channel is the default source for every DP World Tour tournament that
+// has an event id in lib/gcEventIds.ts (Nedbank mid-round compare: all totals
+// and pars agreed, Golf Channel was never behind and filled holes DataGolf
+// lacked). An explicit mapping gcEventId wins; names in GC_OPT_OUT stay on
+// DataGolf. Anything without an id (e.g. Open de Portugal) uses DataGolf, and
+// the sync falls back to DataGolf whenever Golf Channel errors or is empty.
+export const GC_OPT_OUT = new Set<string>([]);
 
 export function resolveGcEventId(tm: { dataSource?: string; gcEventId?: string } | undefined, name: string): string | undefined {
   if (tm?.dataSource !== "dpwt") return undefined;
   if (tm.gcEventId) return tm.gcEventId;
-  if (!GC_DEFAULT_ON.has(name)) return undefined;
+  if (GC_OPT_OUT.has(name)) return undefined;
   return gcEventIdFor(name) ?? undefined;
 }
 
