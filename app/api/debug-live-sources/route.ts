@@ -33,6 +33,16 @@ import { NextRequest, NextResponse } from "next/server";
 //                                              api/json/feed - i.e. where the page
 //                                              gets its live scores from
 //
+// - /api/debug-live-sources?ctx=https://...&q=regex
+//                                           -> up to 12 snippets (+-250 chars) of
+//                                              that page around matches of q
+// - /api/debug-live-sources?raw=https://...&max=6000
+//                                           -> first max chars of that URL's body
+// - /api/debug-live-sources?gql=https://www.golfchannel.com/graphql/golfchannel/scoring/v1
+//                                           -> POSTs a GraphQL schema-introspection
+//                                              query (or &query=... to send your own)
+//                                              and reports what the server says
+//
 // Nothing here is parsed into app data; it only reports what came back. Delete
 // once a real integration exists.
 export const dynamic = "force-dynamic";
@@ -198,6 +208,68 @@ export async function GET(req: NextRequest) {
   const noStoreHeaders = { "Cache-Control": "no-store, no-cache, must-revalidate" };
   const eventQuery = req.nextUrl.searchParams.get("event");
   const extra = req.nextUrl.searchParams.get("url");
+
+  const allowed = (u: string): URL | null => {
+    try {
+      const p = new URL(u);
+      return p.protocol === "https:" && ALLOWED_HOSTS.has(p.hostname) ? p : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const ctx = req.nextUrl.searchParams.get("ctx");
+  if (ctx) {
+    if (!allowed(ctx)) return NextResponse.json({ error: "Host not allowed or invalid url", allowed: Array.from(ALLOWED_HOSTS) }, { status: 400, headers: noStoreHeaders });
+    try {
+      const re = new RegExp(req.nextUrl.searchParams.get("q") || "graphql|bsp-leaderboard", "gi");
+      const res = await fetch(ctx, { headers: BROWSER_HEADERS, cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(15000) });
+      const html = await res.text();
+      const snippets: string[] = [];
+      for (const m of html.matchAll(re)) {
+        const i = m.index ?? 0;
+        snippets.push(html.slice(Math.max(0, i - 250), i + 250).replace(/\s+/g, " "));
+        if (snippets.length >= 12) break;
+      }
+      return NextResponse.json({ url: ctx, status: res.status, bytes: html.length, matches: snippets.length, snippets }, { headers: noStoreHeaders });
+    } catch (e: any) {
+      return NextResponse.json({ url: ctx, error: String(e?.message || e) }, { status: 502, headers: noStoreHeaders });
+    }
+  }
+
+  const raw = req.nextUrl.searchParams.get("raw");
+  if (raw) {
+    if (!allowed(raw)) return NextResponse.json({ error: "Host not allowed or invalid url", allowed: Array.from(ALLOWED_HOSTS) }, { status: 400, headers: noStoreHeaders });
+    const max = Math.min(Number(req.nextUrl.searchParams.get("max")) || 6000, 20000);
+    try {
+      const res = await fetch(raw, { headers: BROWSER_HEADERS, cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(15000) });
+      const body = await res.text();
+      return NextResponse.json({ url: raw, status: res.status, contentType: res.headers.get("content-type"), bytes: body.length, body: body.slice(0, max) }, { headers: noStoreHeaders });
+    } catch (e: any) {
+      return NextResponse.json({ url: raw, error: String(e?.message || e) }, { status: 502, headers: noStoreHeaders });
+    }
+  }
+
+  const gql = req.nextUrl.searchParams.get("gql");
+  if (gql) {
+    if (!allowed(gql)) return NextResponse.json({ error: "Host not allowed or invalid url", allowed: Array.from(ALLOWED_HOSTS) }, { status: 400, headers: noStoreHeaders });
+    const query =
+      req.nextUrl.searchParams.get("query") ||
+      "{ __schema { queryType { name fields { name args { name type { name kind ofType { name kind } } } type { name kind ofType { name kind } } } } } }";
+    try {
+      const res = await fetch(gql, {
+        method: "POST",
+        headers: { ...BROWSER_HEADERS, "Content-Type": "application/json", Accept: "application/json", Origin: "https://www.golfchannel.com", Referer: "https://www.golfchannel.com/" },
+        body: JSON.stringify({ query }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = await res.text();
+      return NextResponse.json({ url: gql, status: res.status, contentType: res.headers.get("content-type"), bytes: body.length, body: body.slice(0, 12000) }, { headers: noStoreHeaders });
+    } catch (e: any) {
+      return NextResponse.json({ url: gql, error: String(e?.message || e) }, { status: 502, headers: noStoreHeaders });
+    }
+  }
 
   const scan = req.nextUrl.searchParams.get("scan");
   if (scan) {
