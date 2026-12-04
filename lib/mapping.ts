@@ -21,6 +21,8 @@ export type Mapping = {
       front9Par?: number; // holes 1-9 only - needed for "Front 9 Score" bets (often != roundPar/2,
                            // e.g. Royal Birkdale plays 34 out / 36 in)
       back9Par?: number; // holes 10-18 only
+      gcEventId?: string; // dataSource "dpwt" only - Golf Channel's event UUID (the data-event-id on the event's golfchannel.com page).
+                           // When set, live data comes from Golf Channel instead of DataGolf - for DP World Tour weeks DataGolf doesn't cover.
       dataSource?: "pgatour" | "theopen" | "dpwt"; // which live feed to pull from - defaults to pgatour.
       dpwt?: {
         eventId: string; // numeric event id used in the Scorecard REST URL, e.g. "2026131" -

@@ -5,6 +5,7 @@ import { Mapping } from "../../../lib/mapping";
 import { Parlay, resolveLegStatuses, deriveParlayStatus } from "../../../lib/parlay";
 import { fetchPgaLeaderboard, fetchPlayerScorecardStats, fetchPlayerHoleScores, fetchPgaTeeTimes, extractPgaTeeTimes, PgaTeeTimeRow } from "../../../lib/pgatour";
 import { extractPlayers, findPlayerMatch, findLeader, findRound1Leaders, Round1LeaderInfo, PgaPlayerRow } from "../../../lib/pgaMatch";
+import { fetchGolfChannelModel, loadGcHoleScores, GcNameStore } from "../../../lib/golfChannel";
 import { extractScorecardStats, roundNumberFromLabel, computeSegmentStats, computeFullRoundStats, computeHoleScore } from "../../../lib/pgaScorecard";
 import { fetchOpenLeaderboard, fetchOpenStatistics } from "../../../lib/theopen";
 import { extractOpenPlayers, findOpenPlayerMatch, findOpenLeader, computeOpenStats, computeOpenGirFairways, OpenPlayerRow } from "../../../lib/openMatch";
@@ -16,7 +17,7 @@ import { normalizeName } from "../../../lib/nameNorm";
 import { noCacheJson } from "../../../lib/noCacheJson";
 import { recordCompletedRounds, computeLowRoundStanding, getRoundScoreHistory, inferCurrentRound, RoundScoreHistory } from "../../../lib/roundScores";
 import {
-  fetchDgEuroLiveModel, findDgEuroPlayerMatch, computeDgEuroRoundStats,
+  fetchDgEuroLiveModel, dgEuroRoundResult, findDgEuroPlayerMatch, computeDgEuroRoundStats,
   dgEuroRoundsPlayed, findDgEuroLeader, computeDgEuroHoleScore, getDgEuroCurrentRoundStat, convertDgEuroTeeTime, DgEuroLiveModel,
   diagnoseDgEuroRoundStatsGap,
 } from "../../../lib/dgEuroLiveModel";
@@ -65,7 +66,7 @@ export async function GET() {
   // most one fetch per tournament+round that actually has a missing time.
   // PGA-sourced tournaments only - The Open uses its own feed.
   const teeTimeCache = new Map<string, PgaTeeTimeRow[]>();
-  let dgEuroModelForTeeTimes: DgEuroLiveModel | null | undefined = undefined;
+  const dgEuroModelsForTeeTimes = new Map<string, DgEuroLiveModel | null>();
   let teeTimesChanged = false;
   function normTT(s: string): string {
     return normalizeName(s).replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
@@ -85,16 +86,33 @@ export async function GET() {
     if (b.personal || b.time) continue;
     const tm = mapping.tournaments?.[b.t];
     if (tm?.dataSource === "dpwt") {
-      if (dgEuroModelForTeeTimes === undefined) {
+      const teeKey = tm.gcEventId ? `gc:${tm.gcEventId}` : "datagolf";
+      if (!dgEuroModelsForTeeTimes.has(teeKey)) {
         try {
-          dgEuroModelForTeeTimes = await fetchDgEuroLiveModel();
+          dgEuroModelsForTeeTimes.set(teeKey, tm.gcEventId
+            ? await fetchGolfChannelModel(tm.gcEventId, gcNameStore(tm.gcEventId))
+            : await fetchDgEuroLiveModel());
         } catch {
-          dgEuroModelForTeeTimes = null;
+          dgEuroModelsForTeeTimes.set(teeKey, null);
         }
       }
-      if (!dgEuroModelForTeeTimes) continue;
-      const match = findDgEuroPlayerMatch(b.player, dgEuroModelForTeeTimes.players);
-      if (!match?.teetime) continue;
+      const teeModel = dgEuroModelsForTeeTimes.get(teeKey);
+      if (!teeModel) continue;
+      const match = findDgEuroPlayerMatch(b.player, teeModel.players);
+      if (!match) continue;
+      const betRoundNum = roundNumberFromLabel(b.r);
+      // Golf Channel gives an absolute UTC tee time for every round, so it
+      // doesn't need the current-round check or the AM/PM guess below.
+      const iso = betRoundNum ? match.teeTimesIso?.[String(betRoundNum)] : undefined;
+      if (iso) {
+        const t = new Date(iso);
+        if (!isNaN(t.getTime())) {
+          b.time = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit", hour12: true }).format(t);
+          teeTimesChanged = true;
+        }
+        continue;
+      }
+      if (!match.teetime) continue;
       // match.teetime is whatever round the blob's own row for this
       // player currently shows (match.round), not necessarily the round
       // this specific bet is for - if DataGolf hasn't rolled the player's
@@ -105,9 +123,8 @@ export async function GET() {
       // round-2 bet. Only fill when they agree - otherwise leave it
       // blank and let a later sync pass pick it up once the blob catches
       // up to the right round.
-      const betRoundNum = roundNumberFromLabel(b.r);
       if (match.round !== betRoundNum) continue;
-      const central = convertDgEuroTeeTime(match.teetime, dgEuroModelForTeeTimes.eventFlag);
+      const central = convertDgEuroTeeTime(match.teetime, teeModel.eventFlag);
       if (central) {
         b.time = central;
         teeTimesChanged = true;
@@ -182,16 +199,46 @@ export async function GET() {
   // failed - treated as "nothing available this pass" for every DPWT bet,
   // same fail-silent approach as dataGolfCache above, never blocking a
   // sync pass over one tournament's data source being briefly unavailable.
-  let dgEuroCache: DgEuroLiveModel | null | undefined = undefined;
-  async function getDgEuroModel(): Promise<DgEuroLiveModel | null> {
-    if (dgEuroCache === undefined) {
+  // Keyed per data source: "datagolf" for the usual DataGolf scrape, or
+  // "gc:<eventId>" for a tournament mapped to Golf Channel (gcEventId).
+  const dgEuroCaches = new Map<string, DgEuroLiveModel | null>();
+  function gcNameStore(eventId: string): GcNameStore {
+    const key = `golf-bet-board:gc-names:${eventId}`;
+    return {
+      load: async () => ((await redis.get(key)) as Record<string, { first: string; last: string }> | null) ?? {},
+      save: async (names) => { await redis.set(key, names); },
+    };
+  }
+  // Golf Channel serves leaderboard-level data for the whole field in one
+  // call, but hole-by-hole scorecards one player-round at a time - so only
+  // fetch those for players actually in an open bet, for the round that bet
+  // is on. Everything else (positions, totals, per-round scores) comes from
+  // the leaderboard rows.
+  async function buildGolfChannelModel(eventId: string): Promise<DgEuroLiveModel> {
+    const model = await fetchGolfChannelModel(eventId, gcNameStore(eventId));
+    const requests: { playerNum: string; round: number }[] = [];
+    for (const b of bets) {
+      if (b.status === "hit" || b.status === "miss" || b.status === "pending") continue;
+      if (mapping.tournaments?.[b.t]?.gcEventId !== eventId) continue;
+      const round = roundNumberFromLabel(b.r);
+      if (!round) continue;
+      const row = findDgEuroPlayerMatch(b.player, model.players);
+      if (row) requests.push({ playerNum: row.playerNum, round });
+    }
+    await loadGcHoleScores(model, requests);
+    return model;
+  }
+  async function getDgEuroModel(tournamentName: string): Promise<DgEuroLiveModel | null> {
+    const gcEventId = mapping.tournaments?.[tournamentName]?.gcEventId;
+    const key = gcEventId ? `gc:${gcEventId}` : "datagolf";
+    if (!dgEuroCaches.has(key)) {
       try {
-        dgEuroCache = await fetchDgEuroLiveModel();
+        dgEuroCaches.set(key, gcEventId ? await buildGolfChannelModel(gcEventId) : await fetchDgEuroLiveModel());
       } catch {
-        dgEuroCache = null;
+        dgEuroCaches.set(key, null);
       }
     }
-    return dgEuroCache;
+    return dgEuroCaches.get(key) ?? null;
   }
   // Matches getPgaRoundStat/getOpenRoundStat's exact contract - {id, thru,
   // scoreToPar} | null, roundNum null meaning tournament-cumulative. "id"
@@ -255,7 +302,7 @@ export async function GET() {
   // which round it's for directly.
   function findDgEuroRound1Leaders(model: DgEuroLiveModel): Round1LeaderInfo {
     const round1Rows = model.players
-      .map((p) => ({ p, stats: computeDgEuroRoundStats(model, p.playerNum, 1) }))
+      .map((p) => ({ p, stats: dgEuroRoundResult(model, p.playerNum, 1) }))
       .filter((x): x is { p: typeof x.p; stats: NonNullable<typeof x.stats> } => x.stats !== null);
     if (round1Rows.length === 0) return null;
 
@@ -284,8 +331,11 @@ export async function GET() {
   function dgEuroToRoundScoreHistory(model: DgEuroLiveModel): RoundScoreHistory {
     const history: RoundScoreHistory = {};
     for (const p of model.players) {
-      for (const r of dgEuroRoundsPlayed(model, p.playerNum)) {
-        const stats = computeDgEuroRoundStats(model, p.playerNum, r);
+      const rounds = model.roundSummary?.[p.playerNum]
+        ? Object.keys(model.roundSummary[p.playerNum]).map((k) => parseInt(k, 10)).sort((a, b) => a - b)
+        : dgEuroRoundsPlayed(model, p.playerNum);
+      for (const r of rounds) {
+        const stats = dgEuroRoundResult(model, p.playerNum, r);
         if (stats && stats.thru === 18) {
           const key = String(r);
           if (!history[key]) history[key] = [];
@@ -447,7 +497,7 @@ export async function GET() {
         // pattern as everything else.
         let dgEuroModel: DgEuroLiveModel | null = null;
         if (useDpwt) {
-          dgEuroModel = await getDgEuroModel();
+          dgEuroModel = await getDgEuroModel(bet.t);
           if (!dgEuroModel) {
             errors.push(`${bet.player ?? bet.t}: couldn't reach DataGolf's DP World Tour data this pass`);
             continue;
@@ -828,7 +878,7 @@ export async function GET() {
         // before trusting any of this). GIR/Fairways stay manual - nothing
         // in this blob exposes hit/miss data the way the leaderboard does
         // for score.
-        const model = await getDgEuroModel();
+        const model = await getDgEuroModel(bet.t);
         if (!model) {
           errors.push(`${bet.t}: couldn't reach DataGolf's DP World Tour data this pass`);
           continue;

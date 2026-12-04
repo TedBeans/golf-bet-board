@@ -39,7 +39,14 @@ export type DgEuroPlayerRow = {
   round: number | null; // which round current_pos/current_score/thru refer to
   courseCode: string | null;
   cutProb: number | null; // 0-100, 1dp - DataGolf's own live make-cut probability, informational only like the PGA Tour equivalent
+  teeTimesIso?: Record<string, string>; // Golf Channel source only: round number -> absolute UTC tee time (ISO). Unambiguous, unlike the bare "H:MM" above.
 };
+
+// Per-player per-round summary straight off a leaderboard row (no hole
+// detail needed) - Golf Channel source only. Lets whole-field questions
+// (Round 1 Leader, Lowest Round, a finished past round's score) work
+// without fetching every player's scorecard.
+export type DgEuroRoundSummary = { scoreToPar: number | null; thru: number | "F" | null; strokes: number | null };
 
 export type DgEuroRoundStats = {
   scoreToPar: number;
@@ -58,7 +65,22 @@ export type DgEuroLiveModel = {
   eventFlag: string | null; // others.event_flag - 3-letter host-country code, used to look up the tournament's local timezone (see DPWT_COUNTRY_TIMEZONES)
   playerScores: any; // kept raw - shape is {[playerNum]: {[round]: {"1".."18": strokes|null, course_code, ...}}}
   scorecard: any; // kept raw - shape is {[courseCode]: {"1".."18": {par, yardage, ...}}}
+  roundSummary?: Record<string, Record<string, DgEuroRoundSummary>>; // {playerNum: {round: summary}} - Golf Channel source only
+  partialHoles?: boolean; // true when playerScores only covers SOME players/rounds (Golf Channel source, scorecards fetched lazily) - sums across rounds would be wrong, so use leaderboard totals
 };
+
+// One round's score/thru for one player: precise hole-by-hole numbers when
+// the model has them, otherwise the leaderboard-row summary (Golf Channel
+// source). Null when neither exists.
+export function dgEuroRoundResult(model: DgEuroLiveModel, playerNum: string, roundNum: number): { scoreToPar: number; thru: number } | null {
+  const holes = computeDgEuroRoundStats(model, playerNum, roundNum);
+  if (holes) return { scoreToPar: holes.scoreToPar, thru: holes.thru };
+  const sum = model.roundSummary?.[playerNum]?.[String(roundNum)];
+  if (!sum || sum.scoreToPar === null) return null;
+  const thru = sum.thru === "F" ? 18 : typeof sum.thru === "number" ? sum.thru : null;
+  if (!thru || thru <= 0) return null;
+  return { scoreToPar: sum.scoreToPar, thru };
+}
 
 function looksLikeMainRow(row: any): boolean {
   return row && typeof row === "object" && "dg_id" in row && "name" in row && "player_num" in row && "current_pos" in row;
@@ -310,6 +332,14 @@ export function getDgEuroCurrentRoundStat(model: DgEuroLiveModel, mainRow: DgEur
   }
 
   const empty: DgEuroCurrentRoundStat = { scoreToPar: null, thru: null, birdies: null, bogeys: null, pars: null, eagles: null, doubleBogeys: null, fromHoleData: false };
+  // Golf Channel source: a leaderboard summary exists for EVERY round, past
+  // or current, so a score/thru is available even where no scorecard was
+  // fetched (counts like birdies stay null, so those bets wait for holes).
+  const summary = model.roundSummary?.[mainRow.playerNum]?.[String(roundNum)];
+  if (summary) {
+    const r = dgEuroRoundResult(model, mainRow.playerNum, roundNum);
+    return r ? { ...empty, scoreToPar: r.scoreToPar, thru: r.thru } : empty;
+  }
   if (roundNum !== model.currentRound) return empty;
 
   const thru = typeof mainRow.thru === "number" ? mainRow.thru : mainRow.thru === "F" ? 18 : null;
@@ -343,6 +373,7 @@ export function dgEuroRoundsPlayed(model: DgEuroLiveModel, playerNum: string): n
 // derived the same consistent way rather than mixing sources. Returns
 // null if this player has no recorded holes for any round yet.
 export function computeDgEuroTotalToPar(model: DgEuroLiveModel, playerNum: string): number | null {
+  if (model.partialHoles) return null; // hole data covers only some rounds/players - the leaderboard total (currentScore) is the trustworthy number
   const rounds = dgEuroRoundsPlayed(model, playerNum);
   if (rounds.length === 0) return null;
   let total = 0;
