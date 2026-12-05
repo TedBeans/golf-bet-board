@@ -14,11 +14,11 @@ import type { HoleScore, HoleScorecard } from "./pgaScorecard";
 // the sync falls back to DataGolf whenever Golf Channel errors or is empty.
 export const GC_OPT_OUT = new Set<string>([]);
 
-export function resolveGcEventId(tm: { dataSource?: string; gcEventId?: string } | undefined, name: string): string | undefined {
+export function resolveGcEventId(tm: { dataSource?: string; gcEventId?: string; startDate?: string; endDate?: string } | undefined, name: string): string | undefined {
   if (tm?.dataSource !== "dpwt") return undefined;
   if (tm.gcEventId) return tm.gcEventId;
   if (GC_OPT_OUT.has(name)) return undefined;
-  return gcEventIdFor(name) ?? undefined;
+  return gcEventIdFor(name, { startDate: tm.startDate, endDate: tm.endDate }) ?? undefined;
 }
 
 export function gcNameStore(eventId: string): GcNameStore {
