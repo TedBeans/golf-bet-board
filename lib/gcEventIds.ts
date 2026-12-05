@@ -17,6 +17,8 @@ export const GC_EVENT_IDS: Record<string, GcEventEntry> = {
   "BMW Australian PGA Championship": { id: "000001a2-0e7d-dd63-a9ff-affd99ac0000", slug: "bmw-australian-pga-championship" },
   "Capital.com Australian Open": { id: "000001a2-0e7d-dd63-a9ff-affda0260000", slug: "capital-com-australian-open" },
   "Nedbank Golf Challenge in honour of Gary Player": { id: "000001a2-0e7d-dd63-a9ff-affda1890000", slug: "nedbank-golf-challenge-in-honour-of-gary-player" },
+  // Same event under the name our plays come in with.
+  "Nedbank Championship": { id: "000001a2-0e7d-dd63-a9ff-affda1890000", slug: "nedbank-golf-challenge-in-honour-of-gary-player" },
   "AfrAsia Bank Mauritius Open": { id: "000001a2-0e7d-dd63-a9ff-affda2a10000", slug: "afrasia-bank-mauritius-open" },
   "Hero Dubai Desert Classic": { id: "000001a2-0e7d-dd63-a9ff-affda4fb0000", slug: "hero-dubai-desert-classic" },
   "Bapco Energies Bahrain Championship": { id: "000001a2-0e7d-dd63-a9ff-affda6060000", slug: "bapco-energies-bahrain-championship" },
